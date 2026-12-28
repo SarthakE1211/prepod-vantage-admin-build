@@ -63,6 +63,7 @@ window.VANTAGE_ERROR = false;
         visit_date: visit ? day(new Date(visit)) : null, priority: r.PRIORITY_LEVEL || 'P4',
         location: r.LOCATION || (r.CITY && r.CITY !== 'UNKNOWN' ? r.CITY : ''),
         technician: r.TECHNICIAN && r.TECHNICIAN !== 'Unassigned' ? r.TECHNICIAN : '', status, sla,
+        job_card_id: r.JOB_CARD_ID || null, awaiting: !!r.AWAITING_APPROVAL, remark: r.REMARK || '',
         check_in: stamp(r.CHECK_IN), check_out: stamp(r.CHECK_OUT), sla_due: stamp(due),
         city: r.CITY && r.CITY !== 'UNKNOWN' ? r.CITY : '', state: r.STATE && r.STATE !== 'Unknown' ? r.STATE : '', region: r.REGION || '',
       });
@@ -105,6 +106,7 @@ window.VANTAGE_ERROR = false;
   window.addEventListener('message', (e) => {
     if (e.origin !== location.origin || !e.data) return;
     if (e.data.type === 'vantage-admin-data') {
+      window.VANTAGE_CAN_APPROVE = !!e.data.canApprove;
       try { window.VANTAGE_DATA = build(Array.isArray(e.data.rows) ? e.data.rows : []); window.VANTAGE_ERROR = false; }
       catch (err) { console.error(err); window.VANTAGE_ERROR = true; }
       if (window.dash) window.dash.refresh();
@@ -268,6 +270,15 @@ window.VANTAGE_ERROR = false;
 .vt-tbl td.act { width: 1%; }
 .vt-edit { all: unset; cursor: pointer; color: var(--m2); font-weight: 600; font-size: 12px; padding: 2px 8px; border: 1px solid #f0d2d6; border-radius: 4px; }
 .vt-edit:hover { background: var(--pink); }
+.vt-tbl td.rmk { cursor: default; white-space: normal; }
+.vt-tbl td.svc { white-space: normal; min-width: 9rem; }
+.vt-rmk-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; white-space: normal; overflow-wrap: anywhere; min-width: 9rem; max-width: 17rem; }
+.vt-rmk { display: flex; align-items: center; gap: 6px; min-width: 17rem; }
+.vt-rmk textarea { flex: 1; min-width: 0; box-sizing: border-box; font: inherit; font-size: 12px; color: var(--ink); background: #fff; border: 1px solid #e3dcdd; border-radius: 4px; padding: 6px 8px; height: 46px; resize: vertical; }
+.vt-rmk .vt-edit { flex: none; }
+.vt-rmk .vt-edit:focus-visible { outline: 2px solid var(--m2); outline-offset: 1px; }
+.vt-rmk .vt-edit:disabled { opacity: .55; cursor: default; }
+.vt-rmk-msg { font-size: 11px; color: #c81e1e; margin-top: 4px; }
 .vt-tbl tbody tr { cursor: pointer; }
 .vt-tbl tr.is-new td.tno::after { content: "NEW"; margin-left: 6px; font-size: 9px; font-weight: 700; color: #fff; background: var(--c-green); padding: 1px 5px; border-radius: 3px; vertical-align: middle; }
 .vt-tbl tr.is-edited td.tno::after { content: "edited"; margin-left: 6px; font-size: 9px; font-weight: 600; color: var(--m2); border: 1px solid #f0d2d6; padding: 0 4px; border-radius: 3px; vertical-align: middle; }
@@ -1724,7 +1735,48 @@ dlx.addEventListener('click', async () => {
 
 // ---------- render ----------
 const failLine = (box) => { box.replaceChildren(el('div', 'vt-fail', 'Failed to load')); };
-const COLS = [['ticket_no', 'Ticket no'], ['status', 'Status'], ['received_at', 'Received'], ['visit_date', 'Date of visit'], ['priority', 'Priority'], ['location', 'Location'], ['check_in', 'Check-in'], ['check_out', 'Check-out'], ['technician', 'Technician', 'opt'], ['service', 'Service', 'opt'], ['sla', 'SLA'], ['', '']];
+const COLS = [['ticket_no', 'Ticket no'], ['status', 'Status'], ['received_at', 'Received'], ['visit_date', 'Date of visit'], ['priority', 'Priority'], ['location', 'Location'], ['check_in', 'Check-in'], ['check_out', 'Check-out'], ['technician', 'Technician', 'opt'], ['service', 'Service', 'opt'], ['sla', 'SLA'], ['remark', 'Remark'], ['', '']];
+
+// Remark + Complete, only on orders in "Awaiting Service Desk Approval". The Vantage app around
+// this page completes the order. Typed text is kept here because the table is redrawn every minute.
+const remarks = new Map(); // order_id -> { text, busy, error }
+function remarkCell(r) {
+  if (!r.awaiting || !r.job_card_id || !window.VANTAGE_CAN_APPROVE) {
+    if (!r.remark) return el('td', 'muted', '—');
+    const saved = el('td'), text = el('div', 'vt-rmk-text', r.remark); text.title = r.remark; saved.append(text);
+    return saved;
+  }
+  const st = remarks.get(r.order_id) || { text: '', busy: false, error: '' };
+  const c = el('td', 'rmk'); c.addEventListener('click', (e) => e.stopPropagation());
+  const box = el('div', 'vt-rmk');
+  const ta = el('textarea'); ta.maxLength = 500; ta.placeholder = 'Enter remark'; ta.value = st.text; ta.disabled = st.busy;
+  ta.dataset.remark = r.order_id; ta.setAttribute('aria-label', 'Remark for ' + r.ticket_no);
+  ta.addEventListener('input', () => { st.text = ta.value; remarks.set(r.order_id, st); });
+  const btn = el('button', 'vt-edit', st.busy ? 'Saving…' : 'Complete'); btn.type = 'button'; btn.disabled = st.busy;
+  btn.title = 'Mark as Completed (Service Desk)'; btn.setAttribute('aria-label', 'Mark ' + r.ticket_no + ' as completed');
+  btn.addEventListener('click', () => {
+    if (!window.confirm('Mark work order ' + r.ticket_no + ' as completed' + (st.text.trim() ? ' with this remark?' : ' without a remark?'))) return;
+    st.busy = true; st.error = ''; remarks.set(r.order_id, st); render();
+    window.parent.postMessage({ type: 'vantage-admin-approve', orderId: r.order_id, jobCardId: r.job_card_id, remark: st.text.trim() }, location.origin);
+  });
+  box.append(ta, btn); c.append(box);
+  if (st.error) { const m = el('div', 'vt-rmk-msg', st.error); m.setAttribute('role', 'alert'); c.append(m); }
+  return c;
+}
+window.addEventListener('message', (e) => {
+  if (e.origin !== location.origin || !e.data || e.data.type !== 'vantage-admin-approve-result') return;
+  const id = e.data.orderId, st = remarks.get(id);
+  if (e.data.ok) {
+    remarks.delete(id);
+    // Show it as completed straight away, then reload the live rows.
+    const row = ((window.VANTAGE_DATA || {}).tickets || []).find((t) => t.order_id === id);
+    if (row) { row.awaiting = false; row.status = 'Completed'; if (st && st.text.trim() && !/could not/.test(e.data.message)) row.remark = st.text.trim(); }
+    say(e.data.message);
+    if (/could not/.test(e.data.message)) window.alert(e.data.message);
+    window.vtRequestData();
+  } else if (st) { st.busy = false; st.error = e.data.message; }
+  render();
+});
 
 function render() {
   const t = dash.data('tickets');
@@ -1795,6 +1847,7 @@ function render() {
 
   // Groups — newest first in every account
   const box = boxes[0]; box.classList.remove('dash-skeleton');
+  const act = document.activeElement, typing = act && act.dataset && act.dataset.remark ? { id: act.dataset.remark, a: act.selectionStart, b: act.selectionEnd } : null;
   const list = sc.filter(inView);
   lastList = list;
   const groups = d3.groups(list, (r) => r.account).sort((a, b) => numSort(a[0], b[0]));
@@ -1823,7 +1876,7 @@ function render() {
         vd ? el('td', null, fDay(vd)) : el('td', 'muted', '—'), wrap(pill('p-', r.priority)), el('td', null, r.location || '—'),
         ci ? el('td', null, fTime(ci)) : el('td', 'muted', '—'),
         co && ci ? (() => { const c = el('td', null, fTime(co)); c.append(el('span', 'dur', 'On site ' + dur(ci, co))); return c; })() : co ? el('td', null, fTime(co)) : ci ? el('td', 'onsite', 'On site') : el('td', 'muted', '—'),
-        el('td', 'opt', r.technician || '—'), el('td', 'opt', r.service || '—'), wrap(pill('l-', r.sla)), (() => { const c = el('td', 'act'); c.append(edit); return c; })());
+        el('td', 'opt', r.technician || '—'), el('td', 'opt svc', r.service || '—'), wrap(pill('l-', r.sla)), remarkCell(r), (() => { const c = el('td', 'act'); c.append(edit); return c; })());
       tr.addEventListener('click', () => openOrder(r));
       tb.append(tr);
     });
@@ -1832,6 +1885,10 @@ function render() {
     g.append(head, scr);
     return g;
   }));
+  if (typing) { // keep the cursor in the remark being typed
+    const ta = box.querySelector('textarea[data-remark="' + typing.id + '"]');
+    if (ta && !ta.disabled) { ta.focus({ preventScroll: true }); ta.setSelectionRange(typing.a, typing.b); }
+  }
 }
 function goToTicket(no) {
   const r = (allRows() || []).find((x) => x.ticket_no === no); if (!r) return;
